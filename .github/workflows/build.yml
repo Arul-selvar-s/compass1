@@ -2,7 +2,7 @@ name: Build Compass APK
 
 on:
   push:
-    branches: [ main ]
+    branches: [ main, video-checklist ]
   workflow_dispatch:
 
 env:
