@@ -123,3 +123,33 @@ val MIGRATION_6_7 = object : Migration(6, 7) {
         db.execSQL("ALTER TABLE note_messages ADD COLUMN reaction TEXT")
     }
 }
+
+val MIGRATION_9_10_SQL = listOf(
+    """
+    CREATE TABLE IF NOT EXISTS daily_videos (
+        id INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+        dateKey TEXT NOT NULL,
+        fileName TEXT NOT NULL,
+        takenAt INTEGER NOT NULL,
+        durationMs INTEGER NOT NULL,
+        driveFileId TEXT
+    )
+    """.trimIndent(),
+    """
+    CREATE TABLE IF NOT EXISTS daily_checklist (
+        dateKey TEXT NOT NULL PRIMARY KEY,
+        exercise INTEGER NOT NULL,
+        water INTEGER NOT NULL,
+        food INTEGER NOT NULL,
+        saving INTEGER NOT NULL,
+        updatedAt INTEGER NOT NULL
+    )
+    """.trimIndent()
+)
+
+/** Adds the short daily videos and the 2027 daily checklist. Purely additive. */
+val MIGRATION_9_10 = object : Migration(9, 10) {
+    override fun migrate(db: SupportSQLiteDatabase) {
+        MIGRATION_9_10_SQL.forEach { db.execSQL(it) }
+    }
+}

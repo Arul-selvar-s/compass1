@@ -20,7 +20,9 @@ class DiaryRepository @Inject constructor(
     private val voiceMessageDao: VoiceMessageDao,
     private val noteDao: NoteDao,
     private val photoDao: PhotoDao,
-    private val moodDao: MoodDao
+    private val moodDao: MoodDao,
+    private val videoDao: VideoDao,
+    private val checklistDao: ChecklistDao
 ) {
     fun getAllEntries(): Flow<List<DiaryEntryEntity>> = diaryDao.getAllEntries()
     fun getEntryByDate(dateKey: String): Flow<DiaryEntryEntity?> = diaryDao.getEntryByDate(dateKey)
@@ -207,6 +209,45 @@ class DiaryRepository @Inject constructor(
             if (moodDao.getForDateOnce(remote.dateKey) == null) {
                 try { moodDao.insert(remote) } catch (e: Exception) { /* already exists, ignore */ }
             }
+        }
+    }
+
+    // ── Daily videos ─────────────────────────────────────────────
+    fun getVideosForDate(dateKey: String): Flow<List<VideoEntity>> = videoDao.getVideosForDate(dateKey)
+    suspend fun getVideosForDateOnce(dateKey: String) = videoDao.getVideosForDateOnce(dateKey)
+    suspend fun getAllVideosForBackup() = videoDao.getAllForBackup()
+    suspend fun addVideo(v: VideoEntity): Long = videoDao.insertVideo(v)
+    suspend fun setVideoDriveFileId(id: Long, fileId: String) = videoDao.setDriveFileId(id, fileId)
+    suspend fun getVideoById(id: Long) = videoDao.getById(id)
+    suspend fun deleteVideo(id: Long) = videoDao.deleteById(id)
+
+    /** Same idea as photos: returns the clips whose file still has to be downloaded. */
+    suspend fun mergeVideosFromBackup(items: List<VideoEntity>): List<VideoEntity> {
+        val needDownload = mutableListOf<VideoEntity>()
+        items.forEach { remote ->
+            val existing = videoDao.findMatch(remote.dateKey, remote.fileName)
+            if (existing == null) {
+                videoDao.insertVideo(remote.copy(id = 0))
+                needDownload += remote
+            } else if (existing.driveFileId == null && remote.driveFileId != null) {
+                videoDao.setDriveFileId(existing.id, remote.driveFileId)
+                needDownload += remote.copy(id = existing.id)
+            }
+        }
+        return needDownload
+    }
+
+    // ── Daily checklist ──────────────────────────────────────────
+    fun getChecklistForDate(dateKey: String): Flow<ChecklistEntity?> = checklistDao.getForDate(dateKey)
+    suspend fun getChecklistForDateOnce(dateKey: String) = checklistDao.getForDateOnce(dateKey)
+    suspend fun getAllChecklistForBackup() = checklistDao.getAllForBackup()
+    suspend fun setChecklist(item: ChecklistEntity) = checklistDao.upsert(item)
+
+    /** The most recently changed copy of a day wins. */
+    suspend fun mergeChecklistFromBackup(items: List<ChecklistEntity>) {
+        items.forEach { remote ->
+            val local = checklistDao.getForDateOnce(remote.dateKey)
+            if (local == null || remote.updatedAt > local.updatedAt) checklistDao.upsert(remote)
         }
     }
 

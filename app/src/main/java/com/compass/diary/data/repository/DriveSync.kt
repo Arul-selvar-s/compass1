@@ -3,6 +3,8 @@ package com.compass.diary.data.repository
 import android.content.Context
 import com.compass.diary.data.local.entity.DiaryEntryEntity
 import com.compass.diary.data.local.entity.MoodEntity
+import com.compass.diary.data.local.entity.ChecklistEntity
+import com.compass.diary.data.local.entity.VideoEntity
 import com.compass.diary.data.local.entity.NoteMessageEntity
 import com.compass.diary.data.local.entity.PhotoEntity
 import com.compass.diary.data.local.entity.SongMessageEntity
@@ -130,12 +132,25 @@ class DriveSync @Inject constructor(
             }
         }
 
+        val videosDir = File(context.filesDir, "videos")
+        repo.getAllVideosForBackup().forEach { v ->
+            if (v.driveFileId == null) {
+                val localFile = File(videosDir, v.fileName)
+                if (localFile.exists()) {
+                    val uploadedId = uploadFileBytes(tok, localFile, "video/mp4")
+                    if (uploadedId != null) repo.setVideoDriveFileId(v.id, uploadedId)
+                }
+            }
+        }
+
         val entries = repo.getAllForBackup()
         val starred = repo.getAllStarredForBackup()
         val songs   = repo.getAllSongsForBackup()
         val notes   = repo.getAllNotesForBackup()
         val photos  = repo.getAllPhotosForBackup()
         val moods   = repo.getAllMoodForBackup()
+        val videos  = repo.getAllVideosForBackup()
+        val checks  = repo.getAllChecklistForBackup()
 
         val entryArr = JSONArray()
         entries.forEach { e ->
@@ -206,6 +221,29 @@ class DriveSync @Inject constructor(
             })
         }
 
+        val videoArr = JSONArray()
+        videos.forEach { v ->
+            videoArr.put(JSONObject().apply {
+                put("dateKey",     v.dateKey)
+                put("fileName",    v.fileName)
+                put("takenAt",     v.takenAt)
+                put("durationMs",  v.durationMs)
+                put("driveFileId", v.driveFileId ?: JSONObject.NULL)
+            })
+        }
+
+        val checklistArr = JSONArray()
+        checks.forEach { c ->
+            checklistArr.put(JSONObject().apply {
+                put("dateKey",   c.dateKey)
+                put("exercise",  c.exercise)
+                put("water",     c.water)
+                put("food",      c.food)
+                put("saving",    c.saving)
+                put("updatedAt", c.updatedAt)
+            })
+        }
+
         val body = JSONObject().apply {
             put("entries", entryArr)
             put("starred", starredArr)
@@ -213,6 +251,8 @@ class DriveSync @Inject constructor(
             put("notes",   noteArr)
             put("photos",  photoArr)
             put("moods",   moodArr)
+            put("videos",  videoArr)
+            put("checklist", checklistArr)
         }.toString()
 
         val hash = sha256(body)
@@ -346,8 +386,45 @@ class DriveSync @Inject constructor(
         }
         repo.mergeMoodFromBackup(moods)
 
+        val videoJsonArr = json.optJSONArray("videos") ?: JSONArray()
+        val remoteVideos = (0 until videoJsonArr.length()).map { i ->
+            val o = videoJsonArr.getJSONObject(i)
+            VideoEntity(
+                dateKey     = o.getString("dateKey"),
+                fileName    = o.getString("fileName"),
+                takenAt     = o.optLong("takenAt", System.currentTimeMillis()),
+                durationMs  = o.optLong("durationMs", 0L),
+                driveFileId = if (o.isNull("driveFileId")) null else o.optString("driveFileId")
+            )
+        }
+        val videosToFetch = repo.mergeVideosFromBackup(remoteVideos)
+        val videosDirLocal = File(context.filesDir, "videos").apply { mkdirs() }
+        var failedVideos = 0
+        videosToFetch.forEach { v ->
+            val localFile = File(videosDirLocal, v.fileName)
+            if (!localFile.exists() && v.driveFileId != null) {
+                try { downloadBinaryFile(tok, v.driveFileId, localFile) } catch (e: Exception) {
+                    localFile.delete(); failedVideos++
+                }
+            }
+        }
+
+        val checkJsonArr = json.optJSONArray("checklist") ?: JSONArray()
+        val remoteChecks = (0 until checkJsonArr.length()).map { i ->
+            val o = checkJsonArr.getJSONObject(i)
+            ChecklistEntity(
+                dateKey   = o.getString("dateKey"),
+                exercise  = o.optBoolean("exercise", false),
+                water     = o.optBoolean("water", false),
+                food      = o.optBoolean("food", false),
+                saving    = o.optBoolean("saving", false),
+                updatedAt = o.optLong("updatedAt", 0L)
+            )
+        }
+        repo.mergeChecklistFromBackup(remoteChecks)
+
         // A photo that could not be fetched is retried by the next check instead of being forgotten.
-        if (failedPhotos == 0) prefs.setRemoteStamp(remote.stamp)
+        if (failedPhotos == 0 && failedVideos == 0) prefs.setRemoteStamp(remote.stamp)
         prefs.setLastSync(System.currentTimeMillis())
         return entries.size
     }
@@ -362,7 +439,19 @@ class DriveSync @Inject constructor(
         }
     }
 
-    private fun uploadPhotoBytes(tok: String, localFile: File): String? {
+    suspend fun uploadVideoFile(localFile: File): Result<String> = withContext(Dispatchers.IO) {
+        try {
+            val tok = token()
+            val id = uploadFileBytes(tok, localFile, "video/mp4") ?: return@withContext Result.failure(Exception("Video upload failed"))
+            Result.success(id)
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
+    private fun uploadPhotoBytes(tok: String, localFile: File): String? = uploadFileBytes(tok, localFile, "image/jpeg")
+
+    private fun uploadFileBytes(tok: String, localFile: File, mime: String): String? {
         return try {
             val boundary = "photo_boundary_${System.currentTimeMillis()}"
             val metaJson = JSONObject().apply { put("name", localFile.name) }.toString()
@@ -373,7 +462,7 @@ class DriveSync @Inject constructor(
             out.write("Content-Type: application/json; charset=UTF-8\r\n\r\n".toByteArray())
             out.write(metaJson.toByteArray())
             out.write("\r\n--$boundary\r\n".toByteArray())
-            out.write("Content-Type: image/jpeg\r\n\r\n".toByteArray())
+            out.write("Content-Type: $mime\r\n\r\n".toByteArray())
             out.write(imageBytes)
             out.write("\r\n--$boundary--".toByteArray())
 

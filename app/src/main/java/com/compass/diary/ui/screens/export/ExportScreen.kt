@@ -68,6 +68,7 @@ fun ExportScreen(
             ExportType.SONGS  -> viewModel.exportSongs(fromDate, toDate, sender)
             ExportType.VOICE  -> viewModel.exportVoice(fromDate, toDate)
             ExportType.PHOTOS -> viewModel.exportPhotos(fromDate, toDate)
+            ExportType.VIDEOS -> viewModel.exportVideos(fromDate, toDate)
             ExportType.ONE_DAY -> viewModel.exportOneDay(oneDay)
             ExportType.FULL   -> viewModel.exportFull(fromDate, toDate)
         }
@@ -104,7 +105,8 @@ fun ExportScreen(
                 ExportOption(type == ExportType.SONGS, "Songs only", "All YouTube links shared") { type = ExportType.SONGS }
                 ExportOption(type == ExportType.VOICE, "Voice only", "All voice messages + audio files") { type = ExportType.VOICE }
                 ExportOption(type == ExportType.PHOTOS, "Photos only", "All daily photos — including a replaced one, if you took two") { type = ExportType.PHOTOS }
-                ExportOption(type == ExportType.ONE_DAY, "One day", "Notes, songs, voice & both photos for a single date") { type = ExportType.ONE_DAY }
+                ExportOption(type == ExportType.VIDEOS, "Videos only", "All daily videos \u2014 including a replaced one, if you took two") { type = ExportType.VIDEOS }
+                ExportOption(type == ExportType.ONE_DAY, "One day", "Notes, songs, voice, both photos, both videos & checklist for a single date") { type = ExportType.ONE_DAY }
                 ExportOption(type == ExportType.FULL, "Full backup", "Everything, organised by date") { type = ExportType.FULL }
             }
 

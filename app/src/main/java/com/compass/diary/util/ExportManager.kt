@@ -1,6 +1,8 @@
 package com.compass.diary.util
 
+import com.compass.diary.data.local.entity.ChecklistEntity
 import com.compass.diary.data.local.entity.MoodEntity
+import com.compass.diary.data.local.entity.VideoEntity
 import com.compass.diary.data.local.entity.NoteMessageEntity
 import com.compass.diary.data.local.entity.PhotoEntity
 import com.compass.diary.data.local.entity.SongMessageEntity
@@ -56,6 +58,24 @@ object ExportManager {
         photos.sortedBy { it.takenAt }.forEach { p ->
             val d = Date(p.takenAt)
             sb.append("${dateFmt.format(d)},${timeFmt.format(d)},${p.fileName}\n")
+        }
+        return sb.toString()
+    }
+
+    fun videosManifestCsv(videos: List<VideoEntity>): String {
+        val sb = StringBuilder("Date,Time,FileName,DurationSec\n")
+        videos.sortedBy { it.takenAt }.forEach { v ->
+            val d = Date(v.takenAt)
+            sb.append("${dateFmt.format(d)},${timeFmt.format(d)},${v.fileName},${v.durationMs / 1000}\n")
+        }
+        return sb.toString()
+    }
+
+    fun checklistCsv(items: List<ChecklistEntity>): String {
+        fun yn(b: Boolean) = if (b) "yes" else "no"
+        val sb = StringBuilder("Date,Exercise,Water,Food3x,Saving\n")
+        items.sortedBy { it.dateKey }.forEach { c ->
+            sb.append("${c.dateKey},${yn(c.exercise)},${yn(c.water)},${yn(c.food)},${yn(c.saving)}\n")
         }
         return sb.toString()
     }

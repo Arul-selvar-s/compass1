@@ -28,4 +28,6 @@ object AppModule {
     @Provides fun provideNoteDao(db: AppDatabase): NoteDao = db.noteDao()
     @Provides fun providePhotoDao(db: AppDatabase): PhotoDao = db.photoDao()
     @Provides fun provideMoodDao(db: AppDatabase): MoodDao = db.moodDao()
+    @Provides fun provideVideoDao(db: AppDatabase): VideoDao = db.videoDao()
+    @Provides fun provideChecklistDao(db: AppDatabase): ChecklistDao = db.checklistDao()
 }

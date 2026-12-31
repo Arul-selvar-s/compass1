@@ -1,6 +1,11 @@
 package com.compass.diary.ui.screens.editor
 
 import android.Manifest
+import android.app.Activity
+import android.content.ClipData
+import android.provider.MediaStore
+import android.widget.Toast
+import androidx.activity.result.contract.ActivityResultContract
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -28,6 +33,7 @@ import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Keyboard
 import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.PlayCircle
+import androidx.compose.material.icons.filled.Videocam
 import androidx.compose.material.icons.filled.RemoveCircleOutline
 import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.filled.StarBorder
@@ -52,7 +58,9 @@ import com.compass.diary.data.local.entity.SongMessageEntity
 import com.compass.diary.data.local.entity.VoiceMessageEntity
 import com.compass.diary.ui.theme.CompassColors
 import com.compass.diary.viewmodel.DiaryViewModel
+import com.compass.diary.viewmodel.ChecklistViewModel
 import com.compass.diary.viewmodel.PhotoViewModel
+import com.compass.diary.viewmodel.VideoViewModel
 import com.compass.diary.viewmodel.SongViewModel
 import com.compass.diary.viewmodel.VoiceViewModel
 import kotlinx.coroutines.launch
@@ -77,6 +85,20 @@ private fun openYoutube(context: Context, url: String) {
     }
 }
 
+/** Opens the phone's own camera in video mode, asking for high quality and at most 10 seconds. */
+private class CaptureVideoLimited : ActivityResultContract<Uri, Boolean>() {
+    override fun createIntent(context: Context, input: Uri): Intent =
+        Intent(MediaStore.ACTION_VIDEO_CAPTURE).apply {
+            putExtra(MediaStore.EXTRA_OUTPUT, input)
+            putExtra(MediaStore.EXTRA_DURATION_LIMIT, 10)
+            putExtra(MediaStore.EXTRA_VIDEO_QUALITY, 1)
+            clipData = ClipData.newRawUri("", input)
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION)
+        }
+
+    override fun parseResult(resultCode: Int, intent: Intent?): Boolean = resultCode == Activity.RESULT_OK
+}
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun DailyPageScreen(
@@ -87,7 +109,9 @@ fun DailyPageScreen(
     viewModel: DiaryViewModel = hiltViewModel(),
     songViewModel: SongViewModel = hiltViewModel(),
     voiceViewModel: VoiceViewModel = hiltViewModel(),
-    photoViewModel: PhotoViewModel = hiltViewModel()
+    photoViewModel: PhotoViewModel = hiltViewModel(),
+    videoViewModel: VideoViewModel = hiltViewModel(),
+    checklistViewModel: ChecklistViewModel = hiltViewModel()
 ) {
     val entry     by viewModel.currentEntry.collectAsState()
     val todayKey  by viewModel.todayKey.collectAsState()
@@ -98,6 +122,9 @@ fun DailyPageScreen(
     val dayPhotos by remember(dateKey) { photoViewModel.photosForDate(dateKey) }.collectAsState(initial = emptyList())
     val mood      by remember(dateKey) { viewModel.moodForDate(dateKey) }.collectAsState(initial = null)
     val masterOn  by viewModel.masterControlEnabled.collectAsState()
+    val dayVideos by remember(dateKey) { videoViewModel.videosForDate(dateKey) }.collectAsState(initial = emptyList())
+    val checklist by remember(dateKey) { checklistViewModel.checklistFor(dateKey) }.collectAsState(initial = null)
+    val isSavingVideo by videoViewModel.isSaving.collectAsState()
 
     val context = LocalContext.current
     val listState = rememberLazyListState()
@@ -115,6 +142,10 @@ fun DailyPageScreen(
     var deletingNote by remember { mutableStateOf<NoteMessageEntity?>(null) }
     var deletingPhoto by remember { mutableStateOf(false) }
     var reactingTo by remember { mutableStateOf<NoteMessageEntity?>(null) }
+    var showVideoPreview by remember { mutableStateOf(false) }
+    var showVideoViewer by remember { mutableStateOf(false) }
+    var deletingVideo by remember { mutableStateOf(false) }
+    var wantVideoAfterPermission by remember { mutableStateOf(false) }
 
     var missedSlider by remember(dateKey) { mutableFloatStateOf(50f) }
     var lovedSlider by remember(dateKey) { mutableFloatStateOf(50f) }
@@ -127,17 +158,42 @@ fun DailyPageScreen(
         pendingCaptureUri = uri
         cameraLauncher.launch(uri)
     }
+    val videoLauncher = rememberLauncherForActivityResult(CaptureVideoLimited()) { success ->
+        if (success) showVideoPreview = true else videoViewModel.discardCapture()
+    }
+    fun launchVideo() {
+        videoLauncher.launch(videoViewModel.createCaptureUri())
+    }
     val cameraPermissionLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission()
-    ) { granted -> if (granted) launchCamera() }
+    ) { granted -> if (granted) { if (wantVideoAfterPermission) launchVideo() else launchCamera() } }
 
     fun requestCamera() {
         val granted = ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) ==
                 PackageManager.PERMISSION_GRANTED
-        if (granted) launchCamera() else cameraPermissionLauncher.launch(Manifest.permission.CAMERA)
+        if (granted) launchCamera() else {
+            wantVideoAfterPermission = false
+            cameraPermissionLauncher.launch(Manifest.permission.CAMERA)
+        }
+    }
+
+    fun requestVideo() {
+        val granted = ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) ==
+                PackageManager.PERMISSION_GRANTED
+        if (granted) launchVideo() else {
+            wantVideoAfterPermission = true
+            cameraPermissionLauncher.launch(Manifest.permission.CAMERA)
+        }
     }
 
     val canTakePhoto = dayPhotos.size < 2 || masterOn
+    val canTakeVideo = dayVideos.size < 2 || masterOn
+    val latestVideo = dayVideos.maxByOrNull { it.takenAt }
+
+    // 2027 challenge checklist: day 1 = 1 Jan 2027 … day 365 = 31 Dec 2027
+    val challengeDate = remember(dateKey) { runCatching { LocalDate.parse(dateKey) }.getOrNull() }
+    val showChecklist = challengeDate != null && ChallengeRange.contains(challengeDate)
+    val checklistEditable = dateKey <= todayKey   // today and past days, never future days
 
     val dayDate = remember(dateKey) { runCatching { LocalDate.parse(dateKey) }.getOrNull() }
     val songsToday = remember(allSongs, dateKey) { allSongs.filter { dayDate != null && localDateOf(it.sentAt) == dayDate } }
@@ -157,6 +213,7 @@ fun DailyPageScreen(
 
     Scaffold(
         topBar = {
+          Column {
             TopAppBar(
                 navigationIcon = { IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back") } },
                 title = {
@@ -190,11 +247,24 @@ fun DailyPageScreen(
                         Icon(Icons.Default.CameraAlt, "Take photo",
                             tint = if (canTakePhoto) LocalContentColor.current else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.4f))
                     }
+                    IconButton(onClick = { if (canTakeVideo) requestVideo() }, enabled = canTakeVideo) {
+                        Icon(Icons.Default.Videocam, "Take video",
+                            tint = if (canTakeVideo) LocalContentColor.current else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.4f))
+                    }
                     IconButton(onClick = { viewModel.starWholeDay(dateKey) }) {
                         Icon(Icons.Default.Star, "Star this day", tint = CompassColors.Star)
                     }
                 }
             )
+            if (showChecklist && challengeDate != null) {
+                DailyChecklistBar(
+                    date = challengeDate,
+                    checklist = checklist,
+                    canEdit = checklistEditable,
+                    onChange = { field, value -> checklistViewModel.set(dateKey, field, value) }
+                )
+            }
+          }
         },
         bottomBar = {
             Column(Modifier.fillMaxWidth().imePadding().background(MaterialTheme.colorScheme.surface)) {
@@ -262,6 +332,18 @@ fun DailyPageScreen(
             reverseLayout = true,
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
+            if (latestVideo != null) {
+                item(key = "video_of_the_day") {
+                    VideoDayRow(
+                        video = latestVideo,
+                        file = videoViewModel.videoFile(latestVideo.fileName),
+                        replaced = dayVideos.size >= 2,
+                        timeFmt = timeFmt,
+                        onOpen = { showVideoViewer = true }
+                    )
+                }
+            }
+
             if (voiceToday.isNotEmpty() || songsToday.isNotEmpty()) {
                 item {
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -403,6 +485,73 @@ fun DailyPageScreen(
                 }) { Text("Delete", color = CompassColors.Error) }
             },
             dismissButton = { TextButton(onClick = { deletingNote = null }) { Text("Cancel") } }
+        )
+    }
+
+    if (showVideoPreview) {
+        val tmp = videoViewModel.currentCaptureFile()
+        AlertDialog(
+            onDismissRequest = { /* force an explicit choice */ },
+            title = { Text(if (isSavingVideo) "Saving video\u2026" else "Save this video?") },
+            text = {
+                if (isSavingVideo) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        CircularProgressIndicator(Modifier.size(24.dp), strokeWidth = 2.dp)
+                        Spacer(Modifier.width(12.dp))
+                        Text("Making it small but still sharp. This takes a few seconds.",
+                            style = MaterialTheme.typography.bodySmall)
+                    }
+                } else if (tmp != null) {
+                    VideoLoopPreview(tmp)
+                }
+            },
+            confirmButton = {
+                Button(
+                    enabled = !isSavingVideo,
+                    onClick = {
+                        videoViewModel.savePendingCapture(dateKey) { ok ->
+                            showVideoPreview = false
+                            if (!ok) Toast.makeText(context, "Couldn't save that video \u2014 please try again", Toast.LENGTH_LONG).show()
+                        }
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = CompassColors.Blue600)
+                ) { Text("Save") }
+            },
+            dismissButton = {
+                OutlinedButton(
+                    enabled = !isSavingVideo,
+                    onClick = {
+                        videoViewModel.discardCapture()
+                        showVideoPreview = false
+                        requestVideo()
+                    }
+                ) { Text("Retake") }
+            }
+        )
+    }
+
+    if (showVideoViewer && latestVideo != null) {
+        VideoPlayerDialog(
+            file = videoViewModel.videoFile(latestVideo.fileName),
+            onDismiss = { showVideoViewer = false },
+            onDelete = if (masterOn) ({ deletingVideo = true }) else null
+        )
+    }
+
+    if (deletingVideo && latestVideo != null) {
+        AlertDialog(
+            onDismissRequest = { deletingVideo = false },
+            icon = { Icon(Icons.Default.Delete, null, tint = CompassColors.Error) },
+            title = { Text("Delete this video?") },
+            text = { Text("This permanently removes the video \u2014 Master Control only, this cannot be undone from within the app.") },
+            confirmButton = {
+                TextButton(onClick = {
+                    videoViewModel.deleteVideoEntry(latestVideo.id)
+                    deletingVideo = false
+                    showVideoViewer = false
+                }) { Text("Delete", color = CompassColors.Error) }
+            },
+            dismissButton = { TextButton(onClick = { deletingVideo = false }) { Text("Cancel") } }
         )
     }
 

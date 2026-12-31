@@ -8,6 +8,8 @@ import com.compass.diary.data.repository.DiaryRepository
 import com.compass.diary.util.ExportManager
 import dagger.hilt.android.qualifiers.ApplicationContext
 import dagger.hilt.android.lifecycle.HiltViewModel
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
@@ -17,7 +19,7 @@ import java.time.LocalDate
 import java.time.ZoneId
 import javax.inject.Inject
 
-enum class ExportType { NOTES, SONGS, VOICE, PHOTOS, ONE_DAY, FULL }
+enum class ExportType { NOTES, SONGS, VOICE, PHOTOS, VIDEOS, ONE_DAY, FULL }
 
 @HiltViewModel
 class ExportViewModel @Inject constructor(
@@ -49,6 +51,7 @@ class ExportViewModel @Inject constructor(
             ExportType.SONGS  -> "compass_songs_$stamp.zip"
             ExportType.VOICE  -> "compass_voice_$stamp.zip"
             ExportType.PHOTOS -> "compass_photos_$stamp.zip"
+            ExportType.VIDEOS -> "compass_videos_$stamp.zip"
             ExportType.ONE_DAY -> "compass_day_${day ?: LocalDate.now()}.zip"
             ExportType.FULL   -> "compass_full_backup_$stamp.zip"
         }
@@ -118,6 +121,28 @@ class ExportViewModel @Inject constructor(
         }
     }
 
+    /** Every clip in range, including a replaced one (replaced never means deleted). */
+    fun exportVideos(from: LocalDate?, to: LocalDate?) {
+        viewModelScope.launch {
+            _isExporting.value = true; _status.value = "Preparing…"
+            val filtered = repo.getAllVideosForBackup().filter {
+                val d = runCatching { LocalDate.parse(it.dateKey) }.getOrNull()
+                d != null && inRange(d, from, to)
+            }
+            val workDir = freshWorkDir()
+            File(workDir, "videos_manifest.csv").writeText(ExportManager.videosManifestCsv(filtered))
+            val srcDir = File(context.filesDir, "videos")
+            val outDir = File(workDir, "videos").apply { mkdirs() }
+            withContext(Dispatchers.IO) {
+                filtered.forEach { v ->
+                    val src = File(srcDir, v.fileName)
+                    if (src.exists()) src.copyTo(File(outDir, v.fileName), overwrite = true)
+                }
+            }
+            finishZip(workDir, "videos")
+        }
+    }
+
     fun exportOneDay(day: LocalDate) {
         viewModelScope.launch {
             _isExporting.value = true; _status.value = "Preparing…"
@@ -150,6 +175,19 @@ class ExportViewModel @Inject constructor(
                 if (src.exists()) src.copyTo(File(outPhotosDir, p.fileName), overwrite = true)
             }
 
+            val dayVideos = repo.getAllVideosForBackup().filter { it.dateKey == dateKey }
+            File(workDir, "videos_manifest.csv").writeText(ExportManager.videosManifestCsv(dayVideos))
+            val videosSrcDir = File(context.filesDir, "videos")
+            val outVideosDir = File(workDir, "videos").apply { mkdirs() }
+            withContext(Dispatchers.IO) {
+                dayVideos.forEach { v ->
+                    val src = File(videosSrcDir, v.fileName)
+                    if (src.exists()) src.copyTo(File(outVideosDir, v.fileName), overwrite = true)
+                }
+            }
+            val dayChecks = repo.getAllChecklistForBackup().filter { it.dateKey == dateKey }
+            File(workDir, "checklist.csv").writeText(ExportManager.checklistCsv(dayChecks))
+
             finishZip(workDir, "day_$dateKey")
         }
     }
@@ -169,9 +207,18 @@ class ExportViewModel @Inject constructor(
                 d != null && inRange(d, from, to)
             }
 
+            val videos = repo.getAllVideosForBackup().filter {
+                val d = runCatching { LocalDate.parse(it.dateKey) }.getOrNull()
+                d != null && inRange(d, from, to)
+            }
+            val checks = repo.getAllChecklistForBackup().filter {
+                val d = runCatching { LocalDate.parse(it.dateKey) }.getOrNull()
+                d != null && inRange(d, from, to)
+            }
+
             val allDates = (notes.map { it.dateKey } + songs.map { localDateOf(it.sentAt).toString() } +
                     voice.map { localDateOf(it.sentAt).toString() } + photos.map { it.dateKey } +
-                    moods.map { it.dateKey }).toSortedSet()
+                    moods.map { it.dateKey } + videos.map { it.dateKey } + checks.map { it.dateKey }).toSortedSet()
 
             val workDir = freshWorkDir()
             val voiceSrcDir = File(context.filesDir, "voice")
@@ -199,6 +246,20 @@ class ExportViewModel @Inject constructor(
                         if (src.exists()) src.copyTo(File(outPhotosDir, p.fileName), overwrite = true)
                     }
                 }
+                val dayVideos = videos.filter { it.dateKey == dateKey }
+                if (dayVideos.isNotEmpty()) {
+                    val outVideosDir = File(dayDir, "videos").apply { mkdirs() }
+                    val videosSrcDir = File(context.filesDir, "videos")
+                    withContext(Dispatchers.IO) {
+                        dayVideos.forEach { v ->
+                            val src = File(videosSrcDir, v.fileName)
+                            if (src.exists()) src.copyTo(File(outVideosDir, v.fileName), overwrite = true)
+                        }
+                    }
+                    File(dayDir, "videos_manifest.csv").writeText(ExportManager.videosManifestCsv(dayVideos))
+                }
+                val dayChecks = checks.filter { it.dateKey == dateKey }
+                if (dayChecks.isNotEmpty()) File(dayDir, "checklist.csv").writeText(ExportManager.checklistCsv(dayChecks))
             }
             finishZip(workDir, "full_backup")
         }
@@ -207,11 +268,13 @@ class ExportViewModel @Inject constructor(
     private fun freshWorkDir(): File =
         File(context.cacheDir, "export_${System.currentTimeMillis()}").apply { mkdirs() }
 
-    private fun finishZip(workDir: File, label: String) {
+    private suspend fun finishZip(workDir: File, label: String) {
         _status.value = "Compressing & encrypting…"
         val zip = File(context.cacheDir, "compass_export_$label.zip")
-        ExportManager.createPasswordProtectedZip(workDir, zip)
-        workDir.deleteRecursively()
+        withContext(Dispatchers.IO) {
+            ExportManager.createPasswordProtectedZip(workDir, zip)
+            workDir.deleteRecursively()
+        }
         pendingZip = zip
         _status.value = "Ready — choose where to save"
         _isExporting.value = false

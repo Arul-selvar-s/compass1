@@ -21,7 +21,7 @@ import org.junit.runner.RunWith
 class MigrationInstrumentedTest {
 
     @Test
-    fun versionSevenDatabaseUpgradesToNineAndKeepsTheSong() = runBlocking {
+    fun versionSevenDatabaseUpgradesToTenAndKeepsTheSong() = runBlocking {
         val context = ApplicationProvider.getApplicationContext<Context>()
         val db = AppDatabase.create(context)
         try {
@@ -36,7 +36,7 @@ class MigrationInstrumentedTest {
             assertNull("an old song starts unsorted", song.categories)
             assertEquals(0L, song.categoriesAt)
             assertEquals(0, song.categoryTries)
-            assertEquals(9, db.openHelper.readableDatabase.version)
+            assertEquals(10, db.openHelper.readableDatabase.version)
             assertEquals("an old song starts at the quick tier and gets re-sorted", 0, song.categoryTier)
 
             // the new columns work end to end
